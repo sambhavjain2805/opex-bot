@@ -20,14 +20,17 @@ pip install -r requirements.txt
 
 ### 2. Run Streamlit UI (Recommended)
 
+**Use Python module (works even if streamlit command not in PATH):**
 ```bash
-streamlit run app.py
+python3 -m streamlit run app.py
 ```
 
 Or use the helper script:
 ```bash
 ./run_streamlit.sh
 ```
+
+**Note:** If you get "command not found: streamlit", use `python3 -m streamlit` instead.
 
 Then open your browser to `http://localhost:8501`
 

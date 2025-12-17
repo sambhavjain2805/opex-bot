@@ -10,6 +10,7 @@ This agent:
 
 import os
 import json
+import asyncio
 import requests
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
@@ -75,21 +76,58 @@ class StandaloneAgent:
             # Fallback: simple keyword matching
             return self._simple_matching(user_query)
         
-        metrics_list = "\n".join([
-            f"- {name}: {data['category']} / {data['sub_category']}"
-            for name, data in self.metrics.items()
-        ])
+        # Organize metrics by type for better understanding
+        overall_metrics = []
+        gateway_metrics = []
         
-        prompt = f"""User asked: "{user_query}"
+        for name, data in self.metrics.items():
+            if "Gateway" in name or "gateway" in data.get("sub_category", "").lower():
+                gateway_metrics.append(f"- {name}: {data['category']} / {data['sub_category']}")
+            else:
+                overall_metrics.append(f"- {name}: {data['category']} / {data['sub_category']}")
+        
+        metrics_list = "\n".join(overall_metrics + gateway_metrics)
+        
+        prompt = f"""You are a metric analysis assistant. Analyze the user query and identify:
+
+1. **Metric Type**: 
+   - If query mentions "gateway", "gateway-wise", or a specific gateway name (like "upi_rzpapb"), use GATEWAY-WISE metrics
+   - If query mentions "overall" or no gateway, use OVERALL metrics
+   - Match the transaction type: "init", "initial", "auto", "collect", "intent"
+
+2. **Time Range**: Extract from phrases like "last 1hr", "last 2 hours", "last 24 hours", etc.
+
+3. **Gateway Name**: If a specific gateway is mentioned (e.g., "upi_rzpapb"), extract it
+
+User query: "{user_query}"
 
 Available metrics:
-{metrics_list}
+OVERALL METRICS:
+{chr(10).join(overall_metrics)}
 
-Identify which metric(s) the user wants and the time range.
-Respond in JSON:
+GATEWAY-WISE METRICS:
+{chr(10).join(gateway_metrics)}
+
+IMPORTANT RULES:
+- "gateway" or specific gateway name → use Gateway-wise metrics
+- "overall" or no gateway mention → use Overall metrics
+- "auto" → match Auto SR metrics
+- "init" or "initial" → match Init/Initial metrics
+- "collect" → match Collect metrics
+- "intent" → match Intent metrics
+
+Respond in JSON format:
 {{
-    "metrics": ["metric_name1", "metric_name2"],
-    "time_range": {{"type": "hours", "value": 1}}
+    "metrics": ["exact_metric_name_from_list"],
+    "time_range": {{"type": "hours", "value": 1}},
+    "gateway": "gateway_name_or_null"
+}}
+
+Example for "show me auto SR for upi_rzpapb gateway":
+{{
+    "metrics": ["Gateway-wise Auto SR"],
+    "time_range": {{"type": "hours", "value": 1}},
+    "gateway": "upi_rzpapb"
 }}"""
 
         try:
@@ -102,10 +140,14 @@ Respond in JSON:
                 json={
                     "model": "gpt-4o-mini",
                     "messages": [
-                        {"role": "system", "content": "You are a metric analysis assistant."},
+                        {
+                            "role": "system", 
+                            "content": "You are a precise metric analysis assistant. Always select the EXACT metric name from the provided list. Pay close attention to gateway vs overall metrics."
+                        },
                         {"role": "user", "content": prompt}
                     ],
-                    "temperature": 0.3
+                    "temperature": 0.1,  # Lower temperature for more consistent results
+                    "response_format": {"type": "json_object"}  # Force JSON response
                 },
                 timeout=30
             )
@@ -113,32 +155,168 @@ Respond in JSON:
             if response.status_code == 200:
                 content = response.json()["choices"][0]["message"]["content"]
                 try:
+                    # Remove markdown code blocks if present
                     if "```json" in content:
                         content = content.split("```json")[1].split("```")[0].strip()
-                    return json.loads(content)
-                except:
+                    elif "```" in content:
+                        content = content.split("```")[1].split("```")[0].strip()
+                    
+                    result = json.loads(content)
+                    
+                    # Validate metrics exist
+                    validated_metrics = []
+                    for metric in result.get("metrics", []):
+                        if metric in self.metrics:
+                            validated_metrics.append(metric)
+                        else:
+                            # Try fuzzy matching
+                            for name in self.metrics.keys():
+                                if metric.lower() in name.lower() or name.lower() in metric.lower():
+                                    validated_metrics.append(name)
+                                    break
+                    
+                    if not validated_metrics:
+                        # Fallback to simple matching
+                        return self._simple_matching(user_query)
+                    
+                    result["metrics"] = validated_metrics
+                    return result
+                except json.JSONDecodeError as e:
+                    print(f"⚠️  JSON parse error: {e}")
                     return self._simple_matching(user_query)
         
-        except:
-            pass
+        except Exception as e:
+            print(f"⚠️  LLM error: {e}")
         
         return self._simple_matching(user_query)
     
     def _simple_matching(self, query: str) -> Dict[str, Any]:
-        """Simple keyword matching fallback."""
+        """Simple keyword matching fallback with gateway detection."""
         query_lower = query.lower()
         selected = []
+        gateway = None
         
-        for name in self.metrics.keys():
-            if any(word in query_lower for word in name.lower().split()):
+        # Extract time range
+        time_hours = 1
+        if "1hr" in query_lower or "1 hour" in query_lower:
+            time_hours = 1
+        elif "2hr" in query_lower or "2 hour" in query_lower:
+            time_hours = 2
+        elif "6hr" in query_lower or "6 hour" in query_lower:
+            time_hours = 6
+        elif "24hr" in query_lower or "24 hour" in query_lower or "1 day" in query_lower:
+            time_hours = 24
+        elif "7 day" in query_lower or "week" in query_lower:
+            time_hours = 168
+        
+        # Detect gateway mention
+        has_gateway = "gateway" in query_lower or "gateway-wise" in query_lower
+        
+        # Try to extract gateway name (common patterns)
+        # Look for patterns like "upi_rzpapb gateway" or "gateway upi_rzpapb"
+        import re
+        # Match gateway names that typically have underscores or are alphanumeric with underscores
+        gateway_patterns = [
+            r'(\w+_\w+)\s+gateway',  # "upi_rzpapb gateway"
+            r'gateway\s+(\w+_\w+)',  # "gateway upi_rzpapb"
+            r'for\s+(\w+_\w+)\s+gateway',  # "for upi_rzpapb gateway"
+            r'gateway\s+(\w+_\w+)',  # "gateway upi_rzpapb"
+        ]
+        
+        gateway = None
+        for pattern in gateway_patterns:
+            gateway_match = re.search(pattern, query_lower)
+            if gateway_match:
+                potential_gateway = gateway_match.group(1)
+                # Filter out common words that aren't gateway names
+                if potential_gateway and potential_gateway not in ['the', 'a', 'an', 'for', 'is', 'are', 'was', 'were']:
+                    gateway = potential_gateway
+                    break
+        
+        # Match metrics based on keywords
+        for name, data in self.metrics.items():
+            name_lower = name.lower()
+            sub_cat_lower = data.get("sub_category", "").lower()
+            
+            # Check if gateway metric is needed
+            if has_gateway or gateway:
+                if "gateway" not in name_lower and "gateway" not in sub_cat_lower:
+                    continue  # Skip overall metrics if gateway is mentioned
+            else:
+                if "gateway" in name_lower or "gateway" in sub_cat_lower:
+                    continue  # Skip gateway metrics if no gateway mentioned
+            
+            # Match transaction type
+            if "auto" in query_lower and "auto" in name_lower:
                 selected.append(name)
+            elif ("init" in query_lower or "initial" in query_lower) and ("init" in name_lower or "initial" in name_lower):
+                if "collect" in query_lower and "collect" in name_lower:
+                    selected.append(name)
+                elif "intent" in query_lower and "intent" in name_lower:
+                    selected.append(name)
+                elif "collect" not in query_lower and "intent" not in query_lower:
+                    # General init query
+                    if "collect" not in name_lower and "intent" not in name_lower:
+                        selected.append(name)
+            elif "collect" in query_lower and "collect" in name_lower:
+                selected.append(name)
+            elif "intent" in query_lower and "intent" in name_lower:
+                selected.append(name)
+        
+        # If no matches, try broader matching
+        if not selected:
+            for name in self.metrics.keys():
+                if any(word in query_lower for word in name.lower().split()):
+                    selected.append(name)
         
         return {
             "metrics": selected[:3] if selected else list(self.metrics.keys())[:1],
-            "time_range": {"type": "hours", "value": 1}
+            "time_range": {"type": "hours", "value": time_hours},
+            "gateway": gateway
         }
     
-    def process_query(self, user_query: str) -> Dict[str, Any]:
+    def _extract_gateway_value(self, result: Dict[str, Any], gateway_name: str) -> Optional[float]:
+        """
+        Extract value for a specific gateway from gateway-wise query result.
+        
+        Args:
+            result: Prometheus query result (list of time series)
+            gateway_name: Gateway name to filter (e.g., "upi_rzpapb")
+        
+        Returns:
+            Average value for the specified gateway or None
+        """
+        if "error" in result or not isinstance(result, list):
+            return None
+        
+        gateway_lower = gateway_name.lower()
+        
+        for series in result:
+            metric = series.get("metric", {})
+            gateway_label = metric.get("gateway", "").lower()
+            
+            # Match gateway (case-insensitive, handle variations)
+            if gateway_lower == gateway_label or gateway_lower in gateway_label or gateway_label in gateway_lower:
+                # Extract values
+                if "values" in series:
+                    values = series["values"]
+                    if len(values) == 0:
+                        return None
+                    
+                    numeric_values = []
+                    for value_pair in values:
+                        if isinstance(value_pair, list) and len(value_pair) >= 2:
+                            try:
+                                numeric_values.append(float(value_pair[1]))
+                            except (ValueError, TypeError):
+                                continue
+                    
+                    if numeric_values:
+                        return sum(numeric_values) / len(numeric_values)
+        
+        return None
+    
+    async def process_query(self, user_query: str) -> Dict[str, Any]:
         """
         Process query: understand, execute MCP tools directly, return results.
         NO AI ASSISTANT DEPENDENCY!
@@ -151,8 +329,12 @@ Respond in JSON:
         llm_result = self.understand_query(user_query)
         selected_metrics = llm_result.get("metrics", [])
         time_range = llm_result.get("time_range", {"type": "hours", "value": 1})
+        gateway_filter = llm_result.get("gateway")
         
         print(f"✓ Selected: {selected_metrics}")
+        if gateway_filter:
+            print(f"✓ Gateway filter: {gateway_filter}")
+        print(f"✓ Time range: {time_range['value']} {time_range['type']}")
         
         # Step 2: Calculate time range
         if time_range["type"] == "hours":
@@ -162,8 +344,9 @@ Respond in JSON:
             end_time = datetime.now()
             start_time = end_time - timedelta(hours=1)
         
-        start_rfc = start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
-        end_rfc = end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Use relative time format for better compatibility
+        start_time_str = f"now-{time_range['value']}h" if time_range["type"] == "hours" else "now-1h"
+        end_time_str = "now"
         step_seconds = 60
         
         # Step 3: Execute MCP tools DIRECTLY (no AI assistant!)
@@ -179,11 +362,11 @@ Respond in JSON:
             
             try:
                 # DIRECT MCP CALL - no AI assistant needed!
-                mcp_result = self.mcp_client.query_prometheus(
+                mcp_result = await self.mcp_client.query_prometheus(
                     datasource_uid=self.datasource_uid,
                     expr=metric_data["query"],
-                    start_time=start_rfc,
-                    end_time=end_rfc,
+                    start_time=start_time_str,
+                    end_time=end_time_str,
                     query_type="range",
                     step_seconds=step_seconds
                 )
@@ -191,39 +374,62 @@ Respond in JSON:
                 if "error" in mcp_result:
                     error_msg = mcp_result.get('error', 'Unknown error')
                     print(f"❌ {error_msg}")
-                    # Note: MCP server may need authentication or different protocol
                     value = None
                 else:
-                    value = self.mcp_client.extract_value(mcp_result)
-                    if value is not None:
-                        print(f"✅ {value:.2f}%")
+                    # Check if this is a gateway-wise metric and we have a gateway filter
+                    if gateway_filter and ("Gateway" in metric_name or "gateway" in metric_data.get("sub_category", "").lower()):
+                        # Extract value for specific gateway
+                        gateway_value = self._extract_gateway_value(mcp_result, gateway_filter)
+                        if gateway_value is not None:
+                            value = gateway_value
+                            print(f"✅ {value:.2f}% (gateway: {gateway_filter})")
+                        else:
+                            print(f"⚠️  No data for gateway: {gateway_filter}")
+                            value = None
                     else:
-                        print("⚠️  No data")
-                        value = None
+                        # Overall metric or no gateway filter
+                        value = MCPDirectClient.extract_value(mcp_result)
+                        if value is not None:
+                            print(f"✅ {value:.2f}%")
+                        else:
+                            print("⚠️  No data")
+                            value = None
                 
                 results.append({
                     "metric_name": metric_name,
                     "category": metric_data["category"],
                     "sub_category": metric_data["sub_category"],
                     "value": value,
-                    "formatted": f"{value:.2f}%" if value else "N/A"
+                    "formatted": f"{value:.2f}%" if value else "N/A",
+                    "gateway": gateway_filter if gateway_filter else None,
+                    "raw_result": mcp_result  # Include raw result for debugging
                 })
                 
             except Exception as e:
                 print(f"❌ Error: {e}")
+                import traceback
+                traceback.print_exc()
                 results.append({
                     "metric_name": metric_name,
                     "category": metric_data["category"],
                     "sub_category": metric_data["sub_category"],
                     "value": None,
-                    "formatted": "N/A"
+                    "formatted": "N/A",
+                    "error": str(e)
                 })
         
         return {
             "query": user_query,
             "results": results,
-            "time_range": {"start": start_rfc, "end": end_rfc}
+            "time_range": {"start": start_time_str, "end": end_time_str}
         }
+    
+    def process_query_sync(self, user_query: str) -> Dict[str, Any]:
+        """
+        Synchronous wrapper for process_query.
+        Use this when calling from synchronous code (e.g., Streamlit).
+        """
+        return asyncio.run(self.process_query(user_query))
 
 
 if __name__ == "__main__":
@@ -236,7 +442,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     
     agent = StandaloneAgent(llm_api_key=args.api_key)
-    result = agent.process_query(args.query)
+    result = asyncio.run(agent.process_query(args.query))
     
     print("\n" + "="*70)
     print("Results:")

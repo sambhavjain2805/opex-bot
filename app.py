@@ -6,8 +6,6 @@ Beautiful, interactive UI for the standalone agent.
 """
 
 import streamlit as st
-import json
-from datetime import datetime, timedelta
 from standalone_agent import StandaloneAgent
 import pandas as pd
 
@@ -27,8 +25,7 @@ st.markdown("**Intelligent metric analysis with direct MCP integration**")
 @st.cache_resource
 def get_agent():
     """Get cached agent instance."""
-    api_key = st.secrets.get("OPENAI_API_KEY", None) if hasattr(st, 'secrets') else None
-    return StandaloneAgent(llm_api_key=api_key)
+    return StandaloneAgent()
 
 # Sidebar
 with st.sidebar:
@@ -45,23 +42,6 @@ with st.sidebar:
         st.session_state['api_key'] = api_key
     
     st.divider()
-    
-    # Time range preset
-    st.subheader("⏱️ Time Range")
-    time_preset = st.selectbox(
-        "Preset",
-        ["Last 1 hour", "Last 6 hours", "Last 24 hours", "Last 7 days", "Custom"]
-    )
-    
-    if time_preset == "Custom":
-        col1, col2 = st.columns(2)
-        with col1:
-            start_date = st.date_input("Start Date")
-        with col2:
-            end_date = st.date_input("End Date")
-    else:
-        start_date = None
-        end_date = None
     
     st.divider()
     
@@ -89,7 +69,7 @@ if st.button("🚀 Execute Query", type="primary", use_container_width=True):
         
         # Show progress
         with st.spinner("Processing query..."):
-            result = agent.process_query(user_query)
+            result = agent.process_query_sync(user_query)
         
         # Display results
         if result.get("results"):
@@ -148,4 +128,5 @@ st.markdown("""
     <small>Powered by LLM + MCP Direct Integration | No AI Assistant Dependency</small>
 </div>
 """, unsafe_allow_html=True)
+
 
