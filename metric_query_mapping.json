@@ -26,22 +26,130 @@
           "sub_category": "Overall"
         },
         {
-         "name": "Gateway-wise Initial SR",
+         "name": "Gateway-Wise Initial SR",
           "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + 1e-9)) * 100",
           "category": "Success Rate",
           "sub_category": "Gateway Initial Collect"
         },
         {
-            "name": "Gateway-wise Initial Intent SR",
+            "name": "Gateway-Wise Initial Intent SR",
             "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + 1e-9)) * 100",
             "category": "Success Rate",
             "sub_category": "Gateway Initial Intent"
         },
         {
-            "name": "Gateway-wise Auto SR",
+            "name": "Gateway-Wise Auto SR",
             "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) + 1e-9)) * 100",
             "category": "Success Rate",
             "sub_category": "Gateway Auto"
+        },
+        {
+            "name": "Initial RPS",
+            "query": "sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\"}))",
+            "category": "Throughput",
+            "sub_category": "Platform"
+        },
+        {
+          "name": "Auto RPS",
+          "query": "sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}))",
+          "category": "Throughput",
+          "sub_category": "Platform"
+        },
+        {
+          "name": "Gateway-Wise Initial Collect TPS",
+          "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})))",
+          "category": "Throughput",
+          "sub_category": "Gateway Initial Collect"
+        },
+        {
+          "name": "Gateway-Wise Initial Intent TPS",
+          "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})))",
+          "category": "Throughput",
+          "sub_category": "Gateway Initial Intent"
+        },
+        {
+          "name": "Gateway-Wise Auto TPS",
+          "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"})))",
+          "category": "Throughput",
+          "sub_category": "Gateway Auto"
+        },
+        {
+          "name": "LatencyP99 UPI ICICI",
+          "query": "histogram_quantile(0.99, sum(rate(mozart_payments_upi_icici_v4_duration_metrics_bucket{action=~\".*\"}[5m])) by (action, le))",
+          "category": "Performance",
+          "sub_category": "Latency UPI ICICI"
+        },
+        {
+          "name": "LatencyP99 UPI RZPAPB",
+          "query": "histogram_quantile(0.99, sum by (le, action_config_file_name) (rate(mozart_response_time_metrics_bucket{action_config_file_name=~\"upiPayments/upi_rzpapb/v1/.*\", mozart_version=\"v2\"}[2m])))",
+          "category": "Performance",
+          "sub_category": "Latency UPI RZPAPB"
+        },
+        {
+          "name": "LatencyP99 UPI MINDGATE",
+          "query": "histogram_quantile(0.99, sum(rate(mozart_payments_upi_mindgate_v2_duration_metrics_bucket{action=~\".*\", mozart_version=\"v2\"}[2m])) by (action, le))",
+          "category": "Performance",
+          "sub_category": "Latency UPI MINDGATE"
+        },
+        {
+          "name": "Coupled Notification SR",
+          "query": "(sum(rate(api_upi_autopay_notification_delivered{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"coupled\"}[15m])) * 100 / (sum(rate(api_upi_autopay_notification_delivered{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"coupled\"}[15m])) + sum(rate(api_upi_autopay_notification_failed{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"coupled\"}[15m]))))",
+          "category": "Performance",
+          "sub_category": "Notification"
+        },
+        {
+          "name": "DeCoupled Notification SR",
+          "query": "(sum(rate(api_upi_autopay_notification_delivered{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"decoupled\"}[15m])) * 100 / (sum(rate(api_upi_autopay_notification_delivered{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"decoupled\"}[15m])) + sum(rate(api_upi_autopay_notification_failed{job=\"statsd-exporter\", rzp_mode=\"live\", flow=\"decoupled\"}[15m]))))",
+          "category": "Performance",
+          "sub_category": "Notification"
+        },
+        {
+          "name": "Initial Collect Count",
+          "query": "sum(increase(api_payment_created{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", upi_flow=\"collect\", transaction_type=\"initial\", is_tpv=\"[[TPV]]\", gateway=~\"[[gateway]]\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Payment Counts"
+        },
+        {
+          "name": "Initial Intent Count",
+          "query":"sum(increase(api_payment_created{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", upi_flow=\"intent\", transaction_type=\"initial\", is_tpv=\"[[TPV]]\", gateway=~\"[[gateway]]\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Payment Counts"
+        },
+        {
+          "name": "Mandate Created",
+          "query": "sum by (gateway) (irate(api_upi_autopay_mandate_created{job=\"statsd-exporter\", rzp_mode=\"live\"}))",
+          "category": "Volume",
+          "sub_category": "Mandate Management"
+        },
+        {
+          "name": "Mandate Confirmed Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_upi_autopay_mandate_confirmed{job=\"statsd-exporter\", rzp_mode=\"live\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Mandate Management"
+        },
+        {
+          "name": "Mandate Revoked Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_upi_autopay_mandate_revoked{job=\"statsd-exporter\", rzp_mode=\"live\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Mandate Management"
+        },
+        {
+          "name": "Mandate Paused Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_upi_autopay_mandate_paused{job=\"statsd-exporter\", rzp_mode=\"live\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Mandate Management"
+        },
+        {
+          "name": "Initial Late Auth Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", late_authorized=\"true\", transaction_type=\"initial\"}))",
+          "category": "Volume",
+          "sub_category": "Late Authorization"
+        },
+        {
+          "name": "Auto Late Auth Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", late_authorized=\"true\", transaction_type=\"auto\"}))",
+          "category": "Volume",
+          "sub_category": "Late Authorization"
         }
       ]
     }
