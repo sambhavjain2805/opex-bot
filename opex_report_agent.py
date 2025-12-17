@@ -15,7 +15,7 @@ import csv
 import asyncio
 import re
 import requests
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple, Any, Callable
 from datetime import datetime
 from mcp_direct_client import MCPDirectClient
 
@@ -504,15 +504,17 @@ If gateway not found, return:
                                 continue
                     
                     if numeric_values:
-                        # For volume queries with increase(): sum all values (total count over period)
+                        # For volume queries with increase(): use last value (total count over full period)
+                        # Since we modified the query to use full time range, the last value is the total count
                         # For volume queries with irate(): use average (instantaneous rate)
                         # For all other queries, use mean/average
                         if is_volume_query:
                             if is_increase_query:
-                                # For increase() queries, sum all values to get total count
-                                return sum(numeric_values)
+                                # For increase() queries with full time range, use last value (total count)
+                                # If query was modified to use full range, last value = total count
+                                return numeric_values[-1]
                             else:
-                                # For irate() queries, use average (or last value if preferred)
+                                # For irate() queries, use average
                                 return sum(numeric_values) / len(numeric_values)
                         else:
                             return sum(numeric_values) / len(numeric_values)
@@ -653,6 +655,7 @@ Respond in JSON format:
         
         query_data = self.query_mappings[query_name]
         promql_query = query_data["query"]
+        original_query = promql_query  # Keep original for reference
         
         print(f"📝 [FETCH] Original query: {promql_query[:100]}...")
         
@@ -662,17 +665,51 @@ Respond in JSON format:
         promql_query = promql_query.replace('gateway=~"[[gateway]]"', 'gateway=~".*"')
         promql_query = promql_query.replace("gateway=~'[[gateway]]'", 'gateway=~".*"')
         
-        print(f"📝 [FETCH] Processed query: {promql_query[:100]}...")
-        
         # Convert dates to RFC3339 format
         start_time_str = self.date_to_rfc3339(start_date)
         end_time_str = self.date_to_rfc3339(end_date)
         
+        # Calculate time range duration for volume queries
+        delta = end_date - start_date
+        total_seconds = delta.total_seconds()
+        total_days = total_seconds / (24 * 3600)
+        
+        # For volume queries with increase(), modify query to use full time range for total count
+        is_increase_query = "increase" in promql_query.lower()
+        is_volume_query = query_data.get("category", "").lower() == "volume"
+        query_was_modified = False
+        
+        if is_volume_query and is_increase_query:
+            # For volume queries with increase(), modify to use full time range for total count
+            # This ensures we get the total count over the entire period, not per-minute increases
+            import re
+            # Calculate appropriate time range string (add small buffer for accuracy)
+            # Add 10% buffer to ensure we capture the full period
+            buffered_seconds = int(total_seconds * 1.1)
+            buffered_days = buffered_seconds / (24 * 3600)
+            
+            if buffered_days >= 1:
+                time_range_str = f"{int(buffered_days)}d"
+            elif buffered_seconds >= 3600:
+                time_range_str = f"{int(buffered_seconds / 3600)}h"
+            elif buffered_seconds >= 60:
+                time_range_str = f"{int(buffered_seconds / 60)}m"
+            else:
+                time_range_str = f"{int(buffered_seconds)}s"
+            
+            # Replace [1m], [5m], [15m], etc. with the full time range
+            # This changes increase(metric[1m]) to increase(metric[7d]) for total count
+            modified_query = re.sub(r'\[(\d+[smhd])\]', f'[{time_range_str}]', promql_query)
+            if modified_query != promql_query:
+                promql_query = modified_query
+                query_was_modified = True
+                print(f"📝 [FETCH] Modified volume query to use full time range [{time_range_str}] for total count")
+                print(f"📝 [FETCH] Modified query: {promql_query[:150]}...")
+        
+        print(f"📝 [FETCH] Final query: {promql_query[:100]}...")
         print(f"⏰ [FETCH] Time range: {start_time_str} to {end_time_str}")
         
         # Calculate step size based on date range
-        delta = end_date - start_date
-        total_seconds = delta.total_seconds()
         if total_seconds > 30 * 24 * 3600:  # > 30 days
             step_seconds = 3600
         elif total_seconds > 7 * 24 * 3600:  # > 7 days
@@ -682,9 +719,6 @@ Respond in JSON format:
         else:
             step_seconds = 60
         
-        is_increase_query = "increase" in promql_query.lower()
-        # Determine if this is a volume query based on metric category
-        is_volume_query = query_data.get("category", "").lower() == "volume"
         print(f"🔍 [FETCH] Query type: {'increase' if is_increase_query else 'rate'}, step: {step_seconds}s, is_volume: {is_volume_query}")
         
         try:
@@ -724,7 +758,11 @@ Respond in JSON format:
                     print(f"❌ [FETCH] Failed to extract value for gateway '{gateway}'")
                 return value
             elif "P99" in metric_name and isinstance(mcp_result, list):
-                # Extract action-specific value for P99 latency
+                # P99 metrics are count-only, treat like volume metrics
+                # Special handling for UPI RZPAPB: use max latency for each flow
+                # For other P99 metrics: sum all values (count-based)
+                is_rzpapb = "rzpapb" in metric_name.lower() or "rzpapb" in sub_category.lower()
+                
                 action = None
                 if "auth_init" in metric_name.lower():
                     action = "auth_init"
@@ -737,6 +775,42 @@ Respond in JSON format:
                 elif "verify" in metric_name.lower():
                     action = "verify"
                 
+                if is_rzpapb:
+                    # For UPI RZPAPB: use max latency for each flow/action
+                    print(f"📊 [FETCH] UPI RZPAPB detected - using max latency per flow")
+                    flow_max_values = {}  # Track max per flow/action
+                    
+                    for series in mcp_result:
+                        metric_labels = series.get("metric", {})
+                        # Extract flow identifier (could be action_config_file_name or action)
+                        flow_id = metric_labels.get("action_config_file_name") or metric_labels.get("action") or "default"
+                        
+                        if "values" in series:
+                            values = series["values"]
+                            numeric_values = []
+                            for value_pair in values:
+                                if isinstance(value_pair, list) and len(value_pair) >= 2:
+                                    try:
+                                        numeric_values.append(float(value_pair[1]))
+                                    except (ValueError, TypeError):
+                                        continue
+                            
+                            if numeric_values:
+                                # Get max value for this flow
+                                flow_max = max(numeric_values)
+                                if flow_id not in flow_max_values or flow_max > flow_max_values[flow_id]:
+                                    flow_max_values[flow_id] = flow_max
+                    
+                    if flow_max_values:
+                        # Sum all max values from different flows
+                        value = sum(flow_max_values.values())
+                        print(f"📊 [FETCH] UPI RZPAPB: Found {len(flow_max_values)} flows, max values: {flow_max_values}, total: {value}")
+                        return value
+                    else:
+                        print(f"⚠️  [FETCH] UPI RZPAPB: No flow data found")
+                        return None
+                
+                # For other P99 metrics: sum all values (count-based)
                 if action:
                     for series in mcp_result:
                         metric_labels = series.get("metric", {})
@@ -751,26 +825,27 @@ Respond in JSON format:
                                         except (ValueError, TypeError):
                                             continue
                                 if numeric_values:
-                                    # Use mean for all P99 latency metrics
-                                    value = sum(numeric_values) / len(numeric_values)
+                                    # P99 metrics are count-only: sum all values
+                                    value = sum(numeric_values)
                                     return value
                 
-                # Fallback to first series
-                if isinstance(mcp_result, list) and len(mcp_result) > 0:
-                    first_series = mcp_result[0]
-                    if "values" in first_series:
-                        values = first_series["values"]
-                        numeric_values = []
+                # Fallback: collect all values from all series and sum
+                all_p99_values = []
+                for series in mcp_result:
+                    if "values" in series:
+                        values = series["values"]
                         for value_pair in values:
                             if isinstance(value_pair, list) and len(value_pair) >= 2:
                                 try:
-                                    numeric_values.append(float(value_pair[1]))
+                                    all_p99_values.append(float(value_pair[1]))
                                 except (ValueError, TypeError):
                                     continue
-                        if numeric_values:
-                            # Use mean for all P99 latency metrics
-                            value = sum(numeric_values) / len(numeric_values)
-                            return value
+                
+                if all_p99_values:
+                    # P99 metrics are count-only: sum all values
+                    value = sum(all_p99_values)
+                    return value
+                
                 return None
             else:
                 # Extract overall value - use LLM if available to understand structure
@@ -793,13 +868,37 @@ Respond in JSON format:
                                         continue
                     
                     if all_values:
-                        # For volume queries with increase(): sum all values (total count over period)
+                        # For volume queries with increase(): use last value (total count over full period)
+                        # Since we modified the query to use full time range, the last value is the total count
                         # For volume queries with irate(): use average (instantaneous rate)
                         # For all other queries, use mean/average
                         if is_volume_query:
                             if is_increase_query:
-                                # For increase() queries, sum all values to get total count
-                                value = sum(all_values)
+                                # For increase() queries: check if query uses full time range
+                                # If query contains [Xd] or [Xh] where X > 1, it was modified for full period
+                                # In that case, use last value (total count over full period)
+                                # Otherwise, sum all values as fallback
+                                import re
+                                time_range_match = re.search(r'\[(\d+)([dhms])\]', promql_query)
+                                if time_range_match:
+                                    range_value = int(time_range_match.group(1))
+                                    range_unit = time_range_match.group(2)
+                                    # If range is >= 1 day or >= 2 hours, assume it's a full period query
+                                    is_full_period = (range_unit == 'd' and range_value >= 1) or \
+                                                    (range_unit == 'h' and range_value >= 2) or \
+                                                    (range_unit == 'm' and range_value >= 60)
+                                    if is_full_period:
+                                        # Query uses full time range, last value = total count
+                                        value = all_values[-1]
+                                        print(f"📊 [FETCH] Using last value (total count from full period query): {value}")
+                                    else:
+                                        # Query uses short range, sum all values
+                                        value = sum(all_values)
+                                        print(f"📊 [FETCH] Summing all values (short range query): {value}")
+                                else:
+                                    # No time range found, sum all values
+                                    value = sum(all_values)
+                                    print(f"📊 [FETCH] Summing all values (no range detected): {value}")
                             else:
                                 # For irate() queries, use average
                                 value = sum(all_values) / len(all_values)
@@ -826,63 +925,132 @@ Respond in JSON format:
         self,
         start_date: datetime,
         end_date: datetime,
-        flow_type: str
+        flow_type: str,
+        max_concurrent: int = 10,
+        progress_callback: Optional[Callable[[int, int], None]] = None
     ) -> List[Dict[str, Any]]:
         """
-        Generate Opex report data asynchronously.
-        Returns list of report rows.
+        Generate Opex report data asynchronously with parallel fetching.
+        
+        Args:
+            start_date: Start date for the report
+            end_date: End date for the report
+            flow_type: Flow type (Recurring/Non-Recurring)
+            max_concurrent: Maximum number of concurrent metric fetches (default: 10)
+            progress_callback: Optional callback function(current, total) for progress updates
+        
+        Returns:
+            List of report rows
         """
         print(f"\n{'='*70}")
-        print(f"📊 [REPORT] Starting report generation")
+        print(f"📊 [REPORT] Starting parallel report generation")
         print(f"   Metrics: {len(self.metrics)}")
         print(f"   Date range: {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}")
         print(f"   Flow type: {flow_type}")
+        print(f"   Max concurrent: {max_concurrent}")
         print(f"{'='*70}\n")
         
+        # Semaphore to limit concurrent requests
+        semaphore = asyncio.Semaphore(max_concurrent)
+        
+        async def fetch_with_semaphore(metric, idx):
+            """Fetch metric value with semaphore control."""
+            async with semaphore:
+                metric_name = metric["Metric Name"]
+                sub_category = metric["Sub Category"]
+                
+                print(f"[{idx}/{len(self.metrics)}] Processing: {metric_name}")
+                
+                # Fetch real data
+                value = await self.fetch_metric_value(
+                    metric_name,
+                    sub_category,
+                    start_date,
+                    end_date
+                )
+                
+                # Call progress callback if provided
+                if progress_callback:
+                    progress_callback(idx, len(self.metrics))
+                
+                if value is None:
+                    print(f"❌ [REPORT] Failed to fetch value for '{metric_name}'\n")
+                    formatted_value = "N/A"
+                    return {
+                        "Metric Category": metric["Metric Category"],
+                        "Sub Category": sub_category,
+                        "Metric Name": metric_name,
+                        "Value": formatted_value,
+                        "Flow Type": flow_type,
+                        "Start Date": start_date.strftime("%Y-%m-%d"),
+                        "End Date": end_date.strftime("%Y-%m-%d"),
+                        "success": False
+                    }
+                else:
+                    # Format value based on metric category
+                    formatted_value = self.format_metric_value(
+                        value,
+                        metric["Metric Category"],
+                        metric_name
+                    )
+                    print(f"✅ [REPORT] Successfully fetched value for '{metric_name}': {value} -> {formatted_value}\n")
+                    return {
+                        "Metric Category": metric["Metric Category"],
+                        "Sub Category": sub_category,
+                        "Metric Name": metric_name,
+                        "Value": formatted_value,
+                        "Flow Type": flow_type,
+                        "Start Date": start_date.strftime("%Y-%m-%d"),
+                        "End Date": end_date.strftime("%Y-%m-%d"),
+                        "success": True
+                    }
+        
+        # Create all tasks
+        tasks = [
+            fetch_with_semaphore(metric, idx + 1)
+            for idx, metric in enumerate(self.metrics)
+        ]
+        
+        # Execute all tasks in parallel
+        print(f"🚀 [REPORT] Starting parallel execution of {len(tasks)} tasks...")
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        
+        # Process results
         report_data = []
         errors = []
         success_count = 0
         
-        for idx, metric in enumerate(self.metrics, 1):
-            metric_name = metric["Metric Name"]
-            sub_category = metric["Sub Category"]
-            
-            print(f"[{idx}/{len(self.metrics)}] Processing: {metric_name}")
-            
-            # Fetch real data
-            value = await self.fetch_metric_value(
-                metric_name,
-                sub_category,
-                start_date,
-                end_date
-            )
-            
-            if value is None:
-                errors.append(metric_name)
-                print(f"❌ [REPORT] Failed to fetch value for '{metric_name}'\n")
-                formatted_value = "N/A"
+        for result in results:
+            if isinstance(result, Exception):
+                print(f"❌ [REPORT] Exception in task: {result}")
+                errors.append("Unknown")
+                report_data.append({
+                    "Metric Category": "Unknown",
+                    "Sub Category": "Unknown",
+                    "Metric Name": "Unknown",
+                    "Value": "N/A",
+                    "Flow Type": flow_type,
+                    "Start Date": start_date.strftime("%Y-%m-%d"),
+                    "End Date": end_date.strftime("%Y-%m-%d"),
+                    "success": False
+                })
             else:
-                success_count += 1
-                # Format value based on metric category
-                formatted_value = self.format_metric_value(
-                    value,
-                    metric["Metric Category"],
-                    metric_name
-                )
-                print(f"✅ [REPORT] Successfully fetched value for '{metric_name}': {value} -> {formatted_value}\n")
-            
-            report_data.append({
-                "Metric Category": metric["Metric Category"],
-                "Sub Category": sub_category,
-                "Metric Name": metric_name,
-                "Value": formatted_value,
-                "Flow Type": flow_type,
-                "Start Date": start_date.strftime("%Y-%m-%d"),
-                "End Date": end_date.strftime("%Y-%m-%d")
-            })
+                report_data.append({
+                    "Metric Category": result["Metric Category"],
+                    "Sub Category": result["Sub Category"],
+                    "Metric Name": result["Metric Name"],
+                    "Value": result["Value"],
+                    "Flow Type": result["Flow Type"],
+                    "Start Date": result["Start Date"],
+                    "End Date": result["End Date"]
+                })
+                if result.get("success", False):
+                    success_count += 1
+                else:
+                    errors.append(result["Metric Name"])
         
         print(f"\n{'='*70}")
-        print(f"📊 [REPORT] Report generation complete")
+        print(f"📊 [REPORT] Parallel report generation complete")
         print(f"   ✅ Success: {success_count}/{len(self.metrics)} metrics")
         print(f"   ❌ Failed: {len(errors)}/{len(self.metrics)} metrics")
         if errors:
@@ -895,13 +1063,23 @@ Respond in JSON format:
         self,
         start_date: datetime,
         end_date: datetime,
-        flow_type: str
+        flow_type: str,
+        max_concurrent: int = 10,
+        progress_callback: Optional[Callable[[int, int], None]] = None
     ) -> List[Dict[str, Any]]:
         """
         Generate Opex report (synchronous wrapper).
         Returns list of report rows.
         """
-        return asyncio.run(self.generate_report_async(start_date, end_date, flow_type))
+        return asyncio.run(
+            self.generate_report_async(
+                start_date,
+                end_date,
+                flow_type,
+                max_concurrent=max_concurrent,
+                progress_callback=progress_callback
+            )
+        )
     
     def generate_csv(self, report_data: List[Dict[str, Any]], output_file: Optional[str] = None) -> str:
         """

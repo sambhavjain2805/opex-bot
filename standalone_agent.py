@@ -88,30 +88,63 @@ class StandaloneAgent:
         
         metrics_list = "\n".join(overall_metrics + gateway_metrics)
         
+        # Organize metrics by category for better filtering
+        metrics_by_category = {
+            "Success Rate": [],
+            "Volume": [],
+            "Throughput": [],
+            "Performance": []
+        }
+        
+        for name, data in self.metrics.items():
+            category = data.get("category", "")
+            if category in metrics_by_category:
+                if "Gateway" in name or "gateway" in data.get("sub_category", "").lower():
+                    metrics_by_category[category].append(f"- {name}: {data['category']} / {data['sub_category']}")
+                else:
+                    metrics_by_category[category].append(f"- {name}: {data['category']} / {data['sub_category']}")
+        
         prompt = f"""You are a metric analysis assistant. Analyze the user query and identify:
 
-1. **Metric Type**: 
+1. **Metric Category** (CRITICAL - only select metrics from ONE category):
+   - "SR", "success rate", "success" → ONLY Success Rate metrics
+   - "volume", "count", "mandate created", "mandate confirmed", "late auth" → ONLY Volume metrics
+   - "RPS", "TPS", "throughput" → ONLY Throughput metrics
+   - "latency", "P99", "performance" → ONLY Performance metrics
+   - If category is unclear, default to Success Rate for "SR" queries
+
+2. **Metric Type**: 
    - If query mentions "gateway", "gateway-wise", or a specific gateway name (like "upi_rzpapb"), use GATEWAY-WISE metrics
    - If query mentions "overall" or no gateway, use OVERALL metrics
    - Match the transaction type: "init", "initial", "auto", "collect", "intent"
 
-2. **Time Range**: Extract from phrases like "last 1hr", "last 2 hours", "last 24 hours", etc.
+3. **Time Range**: Extract from phrases like "last 1hr", "last 2 hours", "last 24 hours", etc.
 
-3. **Gateway Name**: If a specific gateway is mentioned (e.g., "upi_rzpapb"), extract it
+4. **Gateway Name**: If a specific gateway is mentioned (e.g., "upi_rzpapb"), extract it
 
 User query: "{user_query}"
 
-Available metrics:
-OVERALL METRICS:
-{chr(10).join(overall_metrics)}
+Available metrics by category:
+SUCCESS RATE METRICS:
+{chr(10).join(metrics_by_category.get("Success Rate", []))}
 
-GATEWAY-WISE METRICS:
-{chr(10).join(gateway_metrics)}
+VOLUME METRICS:
+{chr(10).join(metrics_by_category.get("Volume", []))}
 
-IMPORTANT RULES:
+THROUGHPUT METRICS:
+{chr(10).join(metrics_by_category.get("Throughput", []))}
+
+PERFORMANCE METRICS:
+{chr(10).join(metrics_by_category.get("Performance", []))}
+
+CRITICAL RULES:
+- **CATEGORY FILTERING**: If query mentions "SR" or "success rate", ONLY return Success Rate metrics. DO NOT return Volume, Throughput, or Performance metrics.
+- **CATEGORY FILTERING**: If query mentions "volume", "count", "mandate", or "late auth", ONLY return Volume metrics.
+- **CATEGORY FILTERING**: If query mentions "RPS" or "TPS", ONLY return Throughput metrics.
+- **CATEGORY FILTERING**: If query mentions "latency" or "P99", ONLY return Performance metrics.
 - "gateway" or specific gateway name → use Gateway-wise metrics
 - "overall" or no gateway mention → use Overall metrics
-- "auto" → match Auto SR metrics
+- "auto" → match Auto SR metrics (if Success Rate category)
 - "init" or "initial" → match Init/Initial metrics
 - "collect" → match Collect metrics
 - "intent" → match Intent metrics
@@ -125,7 +158,14 @@ Respond in JSON format:
 
 Example for "show me auto SR for upi_rzpapb gateway":
 {{
-    "metrics": ["Gateway-wise Auto SR"],
+    "metrics": ["Gateway-Wise Auto SR"],
+    "time_range": {{"type": "hours", "value": 1}},
+    "gateway": "upi_rzpapb"
+}}
+
+Example for "show me mandate confirmed for upi_rzpapb":
+{{
+    "metrics": ["Mandate Confirmed Gateway-Wise"],
     "time_range": {{"type": "hours", "value": 1}},
     "gateway": "upi_rzpapb"
 }}"""
@@ -191,7 +231,7 @@ Example for "show me auto SR for upi_rzpapb gateway":
         return self._simple_matching(user_query)
     
     def _simple_matching(self, query: str) -> Dict[str, Any]:
-        """Simple keyword matching fallback with gateway detection."""
+        """Simple keyword matching fallback with gateway detection and category filtering."""
         query_lower = query.lower()
         selected = []
         gateway = None
@@ -208,6 +248,17 @@ Example for "show me auto SR for upi_rzpapb gateway":
             time_hours = 24
         elif "7 day" in query_lower or "week" in query_lower:
             time_hours = 168
+        
+        # Detect category from query (CRITICAL for filtering)
+        target_category = None
+        if "sr" in query_lower or "success rate" in query_lower or "success" in query_lower:
+            target_category = "Success Rate"
+        elif "volume" in query_lower or "count" in query_lower or "mandate" in query_lower or "late auth" in query_lower:
+            target_category = "Volume"
+        elif "rps" in query_lower or "tps" in query_lower or "throughput" in query_lower:
+            target_category = "Throughput"
+        elif "latency" in query_lower or "p99" in query_lower or "performance" in query_lower:
+            target_category = "Performance"
         
         # Detect gateway mention
         has_gateway = "gateway" in query_lower or "gateway-wise" in query_lower
@@ -237,6 +288,11 @@ Example for "show me auto SR for upi_rzpapb gateway":
         for name, data in self.metrics.items():
             name_lower = name.lower()
             sub_cat_lower = data.get("sub_category", "").lower()
+            category = data.get("category", "")
+            
+            # CRITICAL: Filter by category first
+            if target_category and category != target_category:
+                continue  # Skip metrics that don't match the target category
             
             # Check if gateway metric is needed
             if has_gateway or gateway:
@@ -262,10 +318,16 @@ Example for "show me auto SR for upi_rzpapb gateway":
                 selected.append(name)
             elif "intent" in query_lower and "intent" in name_lower:
                 selected.append(name)
+            elif "mandate" in query_lower and "mandate" in name_lower:
+                selected.append(name)
+            elif "late auth" in query_lower and "late auth" in name_lower:
+                selected.append(name)
         
-        # If no matches, try broader matching
+        # If no matches, try broader matching (but still respect category)
         if not selected:
-            for name in self.metrics.keys():
+            for name, data in self.metrics.items():
+                if target_category and data.get("category", "") != target_category:
+                    continue
                 if any(word in query_lower for word in name.lower().split()):
                     selected.append(name)
         
@@ -275,16 +337,19 @@ Example for "show me auto SR for upi_rzpapb gateway":
             "gateway": gateway
         }
     
-    def _extract_gateway_value(self, result: Dict[str, Any], gateway_name: str) -> Optional[float]:
+    def _extract_gateway_value(self, result: Dict[str, Any], gateway_name: str, is_increase_query: bool = False, is_volume_query: bool = False) -> Optional[float]:
         """
         Extract value for a specific gateway from gateway-wise query result.
         
         Args:
             result: Prometheus query result (list of time series)
             gateway_name: Gateway name to filter (e.g., "upi_rzpapb")
+            is_increase_query: Whether this is an increase query
+            is_volume_query: If True, for increase() queries sum all values (total count),
+                           for irate() queries use average; if False, use mean/average
         
         Returns:
-            Average value for the specified gateway or None
+            Value for the specified gateway or None
         """
         if "error" in result or not isinstance(result, list):
             return None
@@ -312,7 +377,18 @@ Example for "show me auto SR for upi_rzpapb gateway":
                                 continue
                     
                     if numeric_values:
-                        return sum(numeric_values) / len(numeric_values)
+                        # For volume queries with increase(): sum all values (total count)
+                        # For volume queries with irate(): use average (instantaneous rate)
+                        # For all other queries, use mean/average
+                        if is_volume_query:
+                            if is_increase_query:
+                                # For increase() queries, sum all values to get total count
+                                return sum(numeric_values)
+                            else:
+                                # For irate() queries, use average
+                                return sum(numeric_values) / len(numeric_values)
+                        else:
+                            return sum(numeric_values) / len(numeric_values)
         
         return None
     
@@ -376,31 +452,88 @@ Example for "show me auto SR for upi_rzpapb gateway":
                     print(f"❌ {error_msg}")
                     value = None
                 else:
+                    # Determine query type and category
+                    promql_query = metric_data["query"]
+                    is_increase_query = "increase" in promql_query.lower()
+                    is_volume_query = metric_data.get("category", "").lower() == "volume"
+                    category = metric_data.get("category", "")
+                    
                     # Check if this is a gateway-wise metric and we have a gateway filter
                     if gateway_filter and ("Gateway" in metric_name or "gateway" in metric_data.get("sub_category", "").lower()):
                         # Extract value for specific gateway
-                        gateway_value = self._extract_gateway_value(mcp_result, gateway_filter)
+                        gateway_value = self._extract_gateway_value(mcp_result, gateway_filter, is_increase_query, is_volume_query)
                         if gateway_value is not None:
                             value = gateway_value
-                            print(f"✅ {value:.2f}% (gateway: {gateway_filter})")
+                            # Format based on category
+                            if category == "Success Rate":
+                                print(f"✅ {value:.2f}% (gateway: {gateway_filter})")
+                            elif category == "Volume":
+                                print(f"✅ {int(value)} (gateway: {gateway_filter})")
+                            elif category == "Throughput":
+                                print(f"✅ {value:.2f} rec/s (gateway: {gateway_filter})")
+                            else:
+                                print(f"✅ {value:.2f} (gateway: {gateway_filter})")
                         else:
                             print(f"⚠️  No data for gateway: {gateway_filter}")
                             value = None
                     else:
                         # Overall metric or no gateway filter
-                        value = MCPDirectClient.extract_value(mcp_result)
+                        # For volume queries with increase(), need to sum all values
+                        if is_volume_query and is_increase_query:
+                            # Extract and sum all values for volume increase queries
+                            if isinstance(mcp_result, list) and len(mcp_result) > 0:
+                                all_values = []
+                                for series in mcp_result:
+                                    if "values" in series:
+                                        for value_pair in series["values"]:
+                                            if isinstance(value_pair, list) and len(value_pair) >= 2:
+                                                try:
+                                                    all_values.append(float(value_pair[1]))
+                                                except (ValueError, TypeError):
+                                                    continue
+                                if all_values:
+                                    value = sum(all_values)
+                                else:
+                                    value = MCPDirectClient.extract_value(mcp_result)
+                            else:
+                                value = MCPDirectClient.extract_value(mcp_result)
+                        else:
+                            value = MCPDirectClient.extract_value(mcp_result)
+                        
                         if value is not None:
-                            print(f"✅ {value:.2f}%")
+                            # Format based on category
+                            if category == "Success Rate":
+                                print(f"✅ {value:.2f}%")
+                            elif category == "Volume":
+                                print(f"✅ {int(value)}")
+                            elif category == "Throughput":
+                                print(f"✅ {value:.2f} rec/s")
+                            else:
+                                print(f"✅ {value:.2f}")
                         else:
                             print("⚠️  No data")
                             value = None
+                
+                # Format value based on category
+                category = metric_data.get("category", "")
+                if value is not None:
+                    if category == "Success Rate":
+                        formatted = f"{value:.2f}%"
+                    elif category == "Volume":
+                        formatted = str(int(value))
+                    elif category == "Throughput":
+                        formatted = f"{value:.2f} rec/s"
+                    else:
+                        formatted = f"{value:.2f}"
+                else:
+                    formatted = "N/A"
                 
                 results.append({
                     "metric_name": metric_name,
                     "category": metric_data["category"],
                     "sub_category": metric_data["sub_category"],
                     "value": value,
-                    "formatted": f"{value:.2f}%" if value else "N/A",
+                    "formatted": formatted,
                     "gateway": gateway_filter if gateway_filter else None,
                     "raw_result": mcp_result  # Include raw result for debugging
                 })

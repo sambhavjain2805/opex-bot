@@ -116,6 +116,12 @@
           "sub_category": "Payment Counts"
         },
         {
+          "name": "Auto Count",
+          "query":"sum(increase(api_payment_created{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", upi_flow=\"collect\", transaction_type=\"auto\", is_tpv=\"[[TPV]]\", gateway=~\"[[gateway]]\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Payment Counts"
+        },
+        {
           "name": "Mandate Created",
           "query": "sum by (gateway) (irate(api_upi_autopay_mandate_created{job=\"statsd-exporter\", rzp_mode=\"live\"}))",
           "category": "Volume",
@@ -136,6 +142,12 @@
         {
           "name": "Mandate Paused Gateway-Wise",
           "query": "sum by (gateway) (increase(api_upi_autopay_mandate_paused{job=\"statsd-exporter\", rzp_mode=\"live\"}[1m]))",
+          "category": "Volume",
+          "sub_category": "Mandate Management"
+        },
+        {
+          "name": "Mandate Rejected Gateway-Wise",
+          "query": "sum by (gateway) (increase(api_upi_autopay_mandate_rejected{job=\"statsd-exporter\", rzp_mode=\"live\"}[1m]))",
           "category": "Volume",
           "sub_category": "Mandate Management"
         },
