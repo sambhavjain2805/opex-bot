@@ -1,0 +1,16 @@
+{
+    "mcpServers": {
+        "grafana": {
+            "type": "sse",
+            "url": "https://grafana-mcp.razorpay.com/sse"
+        },
+        "razorpay-cora-mcp-server": {
+            "command": "/Users/kshitij.nawandar/go/src/github.com/razorpay/mcp/coralogix/coralogix-mcp",
+            "args": [
+                "stdio",
+                "--cora-auth-token",
+                "cxup_xvfe9230Tn0xqnKK1ZoTLP860c4wJm"
+            ]
+        }
+    }
+}

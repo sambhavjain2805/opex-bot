@@ -1,0 +1,35 @@
+
+
+Step 1: Metric Identification and Time Range Calculation
+Iterate: The chatbot iterates through every unique Metric Name in the CSV.
+
+Map: For each metric, it maps the Metric Name and Metric Category to the required TSDB metric name, filtering tags (gateway, type, event), and aggregation function (Avg, Max, Sum).
+
+Calculate Time Range: Calculate the Unix timestamps for the Last Complete Calendar Week (e.g., 7 days ago to 1 day ago, aligned to Monday 00:00:00 to Sunday 23:59:59).
+
+Step 2: Grafana/MCP API Query Execution
+Construct Query: Using the identified metric name, tags, and time range, the chatbot constructs the final time-series query (e.g., PromQL).
+
+Template Example (Success Rate): avg_over_time( (sum(rate(upi_success_count{gateway="upi_icici", type="initial_collect"}[5m])) / sum(rate(upi_total_count{gateway="upi_icici", type="initial_collect"}[5m]))) [7d] )
+
+API Call: Execute an API request to the Grafana/MCP backend's data source connector, passing the constructed query and the explicit start/end timestamps.
+
+Step 3: Data Processing and Formatting
+Receive Data: The MCP returns the single, aggregated value for the 7-day period (e.g., 0.3670 for 36.70%).
+
+Format:
+
+If Success Rate: Convert to percentage (0.3670 * 100 and append '%').
+
+If Volume: Apply scaling (e.g., append 'K' if count > 1000).
+
+If Performance/Latency: Keep unit (e.g., 'ms').
+
+Create Row: This formatted value becomes the data point for the new column and the corresponding Metric Name row.
+
+Step 4: Data Persistence (Appending the Column)
+Generate Column Header: Format the new week's dates into the column header style (e.g., Dec_09-15).
+
+Append: Append the entire set of new formatted values as a new column to the persistent data store, ensuring that each value aligns with its correct Metric Name row.
+
+Confirmation: Report back the successful update to the user.

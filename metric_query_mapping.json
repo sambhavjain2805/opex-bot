@@ -1,0 +1,48 @@
+{
+    "products": {
+      "autopay": [
+        {
+          "name": "Overall Init SR",
+          "query": "(sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\"})) * 100 / (sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\"})) + 1e-9))",
+          "category": "Success Rate",
+          "sub_category": "Overall"
+        },
+        {
+          "name": "Overall Auto SR",
+          "query": "(sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\", is_tpv=\"false\"})) * 100 / (sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\", is_tpv=\"false\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\", is_tpv=\"false\"})) + 1e-9))",
+          "category": "Success Rate",
+          "sub_category": "Overall"
+        },
+        {
+          "name": "Overall Initial Collect SR",
+          "query": "(sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) * 100 / (sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + 1e-9))",
+          "category": "Success Rate",
+          "sub_category": "Overall"
+        },
+        {
+          "name": "Overall Initial Intent SR",
+          "query": "(sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) * 100 / (sum(irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + sum(irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + 1e-9))",
+          "category": "Success Rate",
+          "sub_category": "Overall"
+        },
+        {
+         "name": "Gateway-wise Initial SR",
+          "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"collect\"})) + 1e-9)) * 100",
+          "category": "Success Rate",
+          "sub_category": "Gateway Initial Collect"
+        },
+        {
+            "name": "Gateway-wise Initial Intent SR",
+            "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"initial\", upi_flow=\"intent\"})) + 1e-9)) * 100",
+            "category": "Success Rate",
+            "sub_category": "Gateway Initial Intent"
+        },
+        {
+            "name": "Gateway-wise Auto SR",
+            "query": "(sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) / (sum by (gateway) (irate(api_payment_authorized_v1_count{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) + sum by (gateway) (irate(api_payment_failed{job=\"statsd-exporter\", rzp_mode=\"live\", method=\"upi\", transaction_type=\"auto\"}[1m0s])) + 1e-9)) * 100",
+            "category": "Success Rate",
+            "sub_category": "Gateway Auto"
+        }
+      ]
+    }
+  }
